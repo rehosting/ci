@@ -76,6 +76,33 @@ inputs:
     required: false
     default: "true"
 
+  attic-endpoint:
+    description: >-
+      Attic server base URL, e.g. http://atticd.attic.svc.cluster.local:8080.
+      Empty (default) = Attic off. The server is in-cluster, so it is only
+      reachable from the self-hosted Arc runners; if it does not answer within
+      a few seconds the Attic steps warn and skip, never fail the job.
+    required: false
+    default: ""
+  attic-cache:
+    description: Attic cache name to pull from and push to
+    required: false
+    default: rehosting
+  attic-public-key:
+    description: The cache's signing public key (from `attic cache info`), trusted for pulls
+    required: false
+    default: ""
+  attic-token:
+    description: >-
+      Attic token with push permission on attic-cache. Empty = pull only.
+      Unlike Cachix, PR builds DO push when a token is present: PR-built
+      outputs (e.g. the cross toolchains) are exactly what Cachix never gets.
+    required: false
+    default: ""
+  attic-client-flake:
+    description: Flake ref for the Attic client used to push
+    required: false
+    default: "nixpkgs#attic-client"
 runs:
   using: composite
   steps:
@@ -220,6 +247,51 @@ runs:
         # cache but never push, so a pull-only / absent token doesn't fail the
         # job's post step. An explicit "true"/"false" overrides the default.
         skipPush: ${{ inputs.skip-push != '' && inputs.skip-push || (github.event_name == 'pull_request') }}
+
+    # Attic: in-cluster binary cache on the CI nodes (trial 2026-12-15: the 6 GB
+    # igloo-driver closure pulled in 11 s vs 15 s from Cachix, stored in
+    # 1.4 GB). Pull: add it as an extra substituter. Push: run
+    # `attic watch-store` in the background so paths upload as they are built
+    # and the job never waits on the upload (a 6 GB closure took ~6 min to
+    # push). The runner reaps it at job end, so an output finished in the last
+    # moments may not be uploaded; that only costs a rebuild later.
+    - name: Attic binary cache
+      if: ${{ inputs.attic-endpoint != '' && runner.os == 'Linux' }}
+      shell: bash
+      env:
+        ATTIC_ENDPOINT: ${{ inputs.attic-endpoint }}
+        ATTIC_CACHE: ${{ inputs.attic-cache }}
+        ATTIC_PUBKEY: ${{ inputs.attic-public-key }}
+        ATTIC_TOKEN: ${{ inputs.attic-token }}
+        ATTIC_CLIENT_FLAKE: ${{ inputs.attic-client-flake }}
+      run: |
+        set -u
+        base="${ATTIC_ENDPOINT%/}"
+        if ! curl -fsS -m 5 -o /dev/null "$base/$ATTIC_CACHE/nix-cache-info"; then
+          echo "::warning::Attic cache $base/$ATTIC_CACHE not reachable; skipping Attic (pull and push)."
+          exit 0
+        fi
+        mkdir -p "$HOME/.config/nix"
+        {
+          echo "extra-substituters = $base/$ATTIC_CACHE"
+          [ -n "$ATTIC_PUBKEY" ] && echo "extra-trusted-public-keys = $ATTIC_PUBKEY"
+        } >> "$HOME/.config/nix/nix.conf"
+        echo "Attic: pulling from $base/$ATTIC_CACHE"
+
+        if [ -z "$ATTIC_TOKEN" ]; then
+          echo "Attic: no token; pull only."
+          exit 0
+        fi
+        if ! attic_out=$(nix build --no-link --print-out-paths "$ATTIC_CLIENT_FLAKE" 2>&1 | tail -1) \
+           || [ ! -x "$attic_out/bin/attic" ]; then
+          echo "::warning::could not build the Attic client ($ATTIC_CLIENT_FLAKE); pull only."
+          exit 0
+        fi
+        attic="$attic_out/bin/attic"
+        "$attic" login ci "$base" "$ATTIC_TOKEN" >/dev/null
+        log="${RUNNER_TEMP:-/tmp}/attic-watch-store.log"
+        nohup "$attic" watch-store "ci:$ATTIC_CACHE" >"$log" 2>&1 &
+        echo "Attic: pushing new store paths in the background (pid $!, log $log)"
 
     - name: Flake checker
       if: ${{ inputs.flake-checker == 'true' }}
