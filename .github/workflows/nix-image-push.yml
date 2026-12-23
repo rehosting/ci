@@ -97,6 +97,16 @@ on:
           installer default.
         type: string
         default: ""
+      attic-endpoint:
+        description: >-
+          Forwarded to nix-setup: in-cluster Attic server URL. Empty = Attic off.
+          Pushes also need the attic-token secret.
+        type: string
+        default: ""
+      attic-public-key:
+        description: Forwarded to nix-setup's attic-public-key
+        type: string
+        default: ""
     secrets:
       registry:
         description: Harbor host. Empty => external fork defaults are used.
@@ -112,6 +122,9 @@ on:
       cachix-auth-token:
         description: Cachix auth token (needed to push to the cache; pulls work
           without it). Leave unset on forks.
+        required: false
+      attic-token:
+        description: Attic push token (org secret ATTIC_TOKEN). Unset = pull only.
         required: false
     outputs:
       image-ref:
@@ -162,6 +175,9 @@ jobs:
           cachix-auth-token: ${{ secrets.cachix-auth-token }}
           enable-kvm: ${{ inputs.enable-kvm }}
           skip-push: ${{ inputs.cachix-skip-push }}
+          attic-endpoint: ${{ inputs.attic-endpoint }}
+          attic-public-key: ${{ inputs.attic-public-key }}
+          attic-token: ${{ secrets.attic-token }}
 
       - name: Flake check
         if: ${{ inputs.flake-check }}
