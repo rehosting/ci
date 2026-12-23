@@ -163,7 +163,7 @@ jobs:
         run: mkdir -p "$TMPDIR" "$XDG_CACHE_HOME"
 
       - name: Set up Nix
-        uses: rehosting/ci/actions/nix-setup@v1
+        uses: rehosting/ci/actions/nix-setup@nix-setup-attic
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           install-url: ${{ inputs.nix-install-url }}
